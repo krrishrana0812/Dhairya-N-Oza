@@ -352,9 +352,6 @@ const rnd=(a,b)=>a+Math.random()*(b-a);
 const mix=(a,b,t)=>a.map((v,k)=>v+(b[k]-v)*t);
 const esc=s=>String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
 let UP=null; /* set in build3D */
-/* The opening film: the eye on the viewer's right, measured in the film's last frame (1280x720). */
-const EYE_T=186/24, EYE_X=677.9, EYE_Y=361.3, EYE_ZOOM=2.4;
-
 /* DOM */
 const out=el('video',{id:'out',muted:true,playsInline:true,preload:'auto',src:'assets/opening.mp4'});
 const name=el('div',{id:'eyename'},'<h2>DHAIRYA <span class="gap"></span>N. OZA</h2><p class="serif">The Ultimate Polymath</p>');
@@ -457,27 +454,29 @@ function backToUniverse(){
 
 /* ---------- the ending: scroll drives it, both directions ---------- */
 let X=0,XT=0,from=null;
+/* ending timeline: 0-.2 camera returns, .14-FILM_AT back out through the eyes, then the film rewinds */
+const EYES_AT=.14,FILM_AT=.64;
 const hold=()=>J.offsetTop+innerHeight*3.55;
 function exitFrame(){
  X+=(XT-X)*(still?1:.1);if(Math.abs(XT-X)<.001)X=XT;
  const on=X>0;
  uni.style.opacity=1-sm(0,.07,X);uni.style.visibility=X>.08?'hidden':'';
- const film=X>.5;out.style.display=film?'block':'none';
- if(film){
-  const W_=H.clientWidth,h_=H.clientHeight,k=Math.max(W_/1280,h_/720),ex=(W_-1280*k)/2+EYE_X*k,ey=(h_-720*k)/2+EYE_Y*k;
-  const z=EYE_ZOOM+(1-EYE_ZOOM)*sm(.64,.86,X),t=EYE_T*(1-sm(.66,.92,X));
-  out.style.transformOrigin=ex+'px '+ey+'px';out.style.transform='scale('+z+')';
-  out.style.opacity=1-sm(.95,.99,X);
+ /* after the eyes: the opening film, rewound with the same zoom and fade it had on the way in */
+ const film=X>FILM_AT;out.style.display=film?'block':'none';
+ if(canvas)canvas.style.visibility=film?'hidden':'';
+ if(X>.3&&out.duration){
+  const c=1-Math.min(Math.max((X-FILM_AT)/(.96-FILM_AT),0),1),t=Math.min(c/.85,1)*(out.duration-.05);
+  out.style.transform='scale('+(1+Math.max(0,c-.85)*1.6)+')';
+  out.style.opacity=(1-Math.max(0,c-.9)/.1)*(1-sm(.97,.99,X));
   if(!out.seeking&&Math.abs(out.currentTime-t)>.03)out.currentTime=t;
-  if(canvas)canvas.style.clipPath='circle('+(1-sm(.52,.64,X))*150+'% at '+ex+'px '+ey+'px)';
- }else if(canvas)canvas.style.clipPath='';
+ }
  endCard.classList.toggle('on',X>.99);
  return on;
 }
 function reset(){
  endCard.classList.remove('on');X=XT=0;from=null;seq=[];mode='over';sel=-1;entered=false;queued=null;uiOn=null;cur=0;
  planetEl.classList.remove('on');out.style.display='none';uni.style.opacity=1;uni.style.visibility='';
- if(canvas){canvas.style.clipPath='';cam.position.copy(homeV)}
+ if(canvas){canvas.style.visibility='';cam.position.copy(homeV)}
  if(!has3D){entered=true}
  scrollTo({top:0,behavior:'auto'});
 }
@@ -489,10 +488,37 @@ const mayScroll=(el_,dy)=>{
  const m=planetEl.querySelector('.pl-scroll');
  return dy>0&&chap===PLANETS[sel].chapters.length-1&&m.scrollTop+m.clientHeight>=m.scrollHeight-2;
 };
-H.addEventListener('wheel',e=>{if(!mayScroll(e.target,e.deltaY))e.preventDefault()},{passive:false});
-let ty=0;
-H.addEventListener('touchstart',e=>{ty=e.touches[0].clientY;out.play().then(()=>out.pause()).catch(()=>{})},{passive:true});
-H.addEventListener('touchmove',e=>{const y=e.touches[0].clientY,d=ty-y;ty=y;if(e.cancelable&&Math.abs(d)>0&&!mayScroll(e.target,d))e.preventDefault()},{passive:false});
+/* scrolling past the end of a part opens the next one; past the top, the previous one.
+   One part per wheel gesture or swipe, so nothing gets skipped. */
+let pull=0,spent=false,quiet=0,ty=0;
+const turn=(t,dy)=>{
+ if(mode!=='in'||X>0||!t.closest)return false;
+ const box=t.closest('.pl-scroll,.pl-side'),room=b=>dy>0?b.scrollTop+b.clientHeight<b.scrollHeight-2:b.scrollTop>0;
+ if(box&&room(box))return false;
+ const m=planetEl.querySelector('.pl-scroll');
+ if(!m||(box!==m&&room(m)))return false;
+ const next=chap+(dy>0?1:-1);
+ if(next<0||next>=PLANETS[sel].chapters.length)return false;
+ pull=Math.sign(pull)===Math.sign(dy)?pull+dy:dy;
+ if(!spent&&Math.abs(pull)>60){spent=true;pull=0;setChapter(next);
+  const n=planetEl.querySelector('.pl-scroll');if(dy<0)n.scrollTop=n.scrollHeight}
+ return true;
+};
+H.addEventListener('wheel',e=>{
+ clearTimeout(quiet);quiet=setTimeout(()=>{spent=false;pull=0},220);
+ const dy=e.deltaMode?e.deltaY*40:e.deltaY;
+ /* the rest of the same gesture must not carry on into the new part */
+ if(spent&&mode==='in'){e.preventDefault();return}
+ if(turn(e.target,dy)||!mayScroll(e.target,dy))e.preventDefault();
+},{passive:false});
+H.addEventListener('touchstart',e=>{ty=e.touches[0].clientY;pull=0;spent=false;out.play().then(()=>out.pause()).catch(()=>{})},{passive:true});
+H.addEventListener('touchmove',e=>{const y=e.touches[0].clientY,d=ty-y;ty=y;if(!d)return;
+ /* the part being swiped is replaced mid-swipe, so hold the page still until the finger lifts */
+ const stop=(spent&&mode==='in')||turn(e.target,d)||!mayScroll(e.target,d);
+ if(stop&&e.cancelable)e.preventDefault()},{passive:false});
+/* a swipe that began on replaced text still reports to that old element */
+planetEl.addEventListener('touchstart',e=>{const t=e.target,f=v=>{if(!t.isConnected&&v.cancelable)v.preventDefault()};
+ t.addEventListener('touchmove',f,{passive:false});t.addEventListener('touchend',()=>t.removeEventListener('touchmove',f),{once:true})},{passive:true});
 
 addEventListener('keydown',e=>{
  if(mode!=='in')return;
@@ -585,10 +611,10 @@ gl_FragColor=vec4(c,1.);}`});
   const ray=new T.Sprite(new T.SpriteMaterial({map:new T.CanvasTexture(c),transparent:true,blending:T.AdditiveBlending,depthWrite:false}));ray.scale.set(90,90,1);gal.add(ray)}
 
  /* the eye and opening film: the original transition, unchanged */
-const U={man:{value:null},res:{value:new T.Vector2},view:{value:new T.Vector3},hole:{value:new T.Vector3},spin:{value:0},grow:{value:1},thru:{value:0},warp:{value:0},time:{value:0},fade:{value:0},ready:{value:0}};
+const U={man:{value:null},res:{value:new T.Vector2},view:{value:new T.Vector3},hole:{value:new T.Vector3},spin:{value:0},grow:{value:1},thru:{value:0},warp:{value:0},time:{value:0},fade:{value:0},ready:{value:0},side:{value:0}};
 new T.TextureLoader().load(window.MAN,t=>{U.man.value=t;U.ready.value=1});
 const M=new T.ShaderMaterial({uniforms:U,transparent:true,depthTest:false,depthWrite:false,vertexShader:'void main(){gl_Position=vec4(position.xy,0.,1.);}',fragmentShader:`
-uniform sampler2D man;uniform vec2 res;uniform vec3 view,hole;uniform float fade,ready,spin,grow,thru,time,warp;
+uniform sampler2D man;uniform vec2 res;uniform vec3 view,hole;uniform float fade,ready,spin,grow,thru,time,warp,side;
 float hs(vec2 p){return fract(sin(dot(p,vec2(41.3,289.1)))*43758.5453);}
 float ns(vec2 p){vec2 i=floor(p),f=fract(p);f=f*f*(3.-2.*f);return mix(mix(hs(i),hs(i+vec2(1,0)),f.x),mix(hs(i+vec2(0,1)),hs(i+vec2(1,1)),f.x),f.y);}
 float stars(vec2 p,float n){vec2 i=floor(p*n),f=fract(p*n)-.5;float h=hs(i);return step(.86,h)*smoothstep(.32,0.,length(f))*(.6+.4*sin(time*3.+h*60.));}
@@ -611,9 +637,11 @@ void main(){vec2 s=vec2(gl_FragCoord.x,res.y-gl_FragCoord.y),p=view.xy+(s-res*.5
  float a=r>0.?smoothstep(r*.82,r,d):1.;
  c+=vec3(.75)*exp(-pow((d-r)/(r*.09+1.),2.))*step(1.,r)*.6;
  if(spin>0.){vec2 L=vec2(666.6,445.2),R=vec2(675.8,445.2);
-  float l=almond(p,L,.27,grow),r2=almond(p,R,-.29,1.),in_=max(l,r2);
-  vec2 q=p-(l>0.?L:R);vec3 iris=milky(q/(l>0.?sqrt(grow):1.));
-  c=mix(c,iris,in_*spin);a*=1.-l*thru;}
+  bool rt=side>.5;
+  float l=almond(p,L,.27,rt?1.:grow),r2=almond(p,R,-.29,rt?grow:1.),in_=max(l,r2),portal=rt?r2:l;
+  bool useL=rt?r2<=0.:l>0.,big=useL!=rt;
+  vec2 q=p-(useL?L:R);vec3 iris=milky(q/(big?sqrt(grow):1.));
+  c=mix(c,iris,in_*spin);a*=1.-portal*thru;}
  vec3 o=c*fade;
  /* entering the galaxy: spiral arms and stars rushing past the camera */
  if(warp>0.){vec2 v=(s-hole.xy)/res.y;float rd=length(v)+.001,an=atan(v.y,v.x)/6.2831853+.5,k=0.;vec3 w=vec3(0.);
@@ -638,8 +666,8 @@ const Q=new T.Scene;Q.add(new T.Mesh(new T.PlaneGeometry(2,2),M));
   const T0=t/1000;
   if(X>0){
    if(!from){seq.splice(0).forEach(s=>s.done&&s.done());from={p:cam.position.clone(),l:look.clone()}}
-   const a=sm(0,.2,X),b=sm(.2,.56,X);
-   cam.position.lerpVectors(from.p,homeV,a).multiplyScalar(1+b*2.4);look.lerpVectors(from.l,origin,a);
+   const a=sm(0,.2,X);
+   cam.position.lerpVectors(from.p,homeV,a);look.lerpVectors(from.l,origin,a);
   }else if(from){cam.position.copy(from.p);look.copy(from.l);from=null}
   else if(seq.length){
    const s=seq[0];if(s.t0==null){s.t0=t;s.p0=cam.position.clone();s.l0=look.clone()}
@@ -650,15 +678,17 @@ const Q=new T.Scene;Q.add(new T.Mesh(new T.PlaneGeometry(2,2),M));
   }else if(mode==='over'){par.lerp(pt,.05);cam.position.copy(homeV).add(par);look.set(0,0,0)}
   cam.lookAt(look);
 
+  /* leaving: run the entrance backwards (galaxy, into both eyes, out to him, dark) */
+  if(X>0)q=.75*(1-Math.min(Math.max((X-EYES_AT)/(FILM_AT-EYES_AT),0),1));
   const w=U.res.value.x,h=U.res.value.y,u=Math.min(q/.75,1)*.6,base=Math.min(h/300,w/120);
-  const near=sm(.02,.4,u),dive=sm(.3,.52,u),zoom=base*Math.pow(16,near)*(1+dive*.6),k=sm(0,.75,near),cx=672+(666.6-672)*k,cy=548+(445.2-548)*k;
-  U.view.value.set(cx,cy,zoom);const hx=w/2+(666.6-cx)*zoom,hy=h/2+(445.2-cy)*zoom,rr=sm(.34,.54,u);U.hole.value.set(hx,hy,rr*rr*Math.hypot(w,h)*1.4);
-  U.fade.value=sm(0,.025,q);const open=sm(.36,.56,u);U.spin.value=sm(.12,.28,u);U.grow.value=1+open*open*Math.hypot(w,h)/zoom;U.thru.value=sm(.4,.52,u);U.warp.value=sm(.27,.4,u)*(1-sm(.47,.555,u));U.time.value=t/1000;
+  const near=sm(.02,.4,u),dive=sm(.3,.52,u),zoom=base*Math.pow(16,near)*(1+dive*.6),k=sm(0,.75,near),eye=X>0?675.8:666.6,cx=672+(eye-672)*k,cy=548+(445.2-548)*k;
+  U.view.value.set(cx,cy,zoom);const hx=w/2+(eye-cx)*zoom,hy=h/2+(445.2-cy)*zoom,rr=sm(.34,.54,u);U.hole.value.set(hx,hy,rr*rr*Math.hypot(w,h)*1.4);
+  U.side.value=X>0?1:0;U.fade.value=sm(0,.025,q);const open=sm(.36,.56,u);U.spin.value=sm(.12,.28,u);U.grow.value=1+open*open*Math.hypot(w,h)/zoom;U.thru.value=sm(.4,.52,u);U.warp.value=sm(.27,.4,u)*(1-sm(.47,.555,u));U.time.value=t/1000;
   name.style.opacity=sm(.004,.03,q)*(1-sm(.3,.4,u));
 
   gal.rotation.y+=dt*.02;
   anims.forEach(f=>f&&f(T0));
-  if(X<.66&&!document.hidden)R.clear(),R.render(S,cam);if(u<.56){R.clearDepth();R.render(Q,cam)}
+  if(X<=FILM_AT&&!document.hidden)R.clear(),R.render(S,cam);if(u<.56){R.clearDepth();R.render(Q,cam)}
 
   const ui=mode==='over'&&!seq.length&&entered&&!X;
   uiUpdate(ui);
@@ -709,4 +739,16 @@ run(document.body);watch()})();
 <style>@media(max-width:800px){*{backdrop-filter:none!important;-webkit-backdrop-filter:none!important}#uni:not(.flat) .p span{font-size:10px;letter-spacing:.08em;white-space:nowrap;text-shadow:0 1px 6px #000,0 0 3px #000}#uni .hint{bottom:calc(env(safe-area-inset-bottom,0px) + 8px);font-size:10px}#uni .p{touch-action:pan-y;-webkit-tap-highlight-color:transparent}}</style>
 <script>{const t=innerWidth<innerHeight;addEventListener('orientationchange',()=>setTimeout(()=>{if((innerWidth<innerHeight)!==t)location.reload()},300))}</script>
 <style>#uni .p{user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}</style>
+<style>#planet .pl-main footer{display:none}</style>
+<style>/* see-through planet information: the universe stays visible behind the text */
+#planet,#uni.flat #planet{background:none}
+#planet .pl-main{background:rgba(7,10,18,.14);backdrop-filter:none;-webkit-backdrop-filter:none;box-shadow:none;border-color:#ffffff26}
+#planet{text-shadow:0 1px 3px #000,0 0 10px #000,0 0 18px #000c}
+#planet .pl-side{background:rgba(5,8,14,.45);border-radius:6px;padding:14px}
+#planet .pl-body,#planet .pl-chap button{color:#e4e9f2}
+#planet .pl-scroll .nums>div,#planet .pl-scroll .card{background:rgba(9,13,22,.22);box-shadow:none}
+#planet .pl-scroll .go,#planet .pl-other button,#planet .back{background:rgba(5,8,14,.28)}
+#planet .pl-scroll .go:hover{background:#dbe8fa;text-shadow:none}
+#planet .pl-scroll .card:hover,#planet .pl-scroll .card:focus-visible{box-shadow:0 0 34px color-mix(in srgb,var(--c) 55%,transparent)}
+</style>
 </body></html>
